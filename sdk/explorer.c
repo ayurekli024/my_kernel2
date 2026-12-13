@@ -18,22 +18,25 @@ static char target_file[128];
 static char target_path[128];
 static char cut_src_path[128];
 
-int str_starts_with(const char* str, const char* prefix) {
-    int i = 0;
-    while (prefix[i] != '\0') {
-        if (str[i] != prefix[i]) return 0;
-        i++;
-    }
-    return 1;
+int is_clip_copy(const char* s) {
+    return s[0] == 'F' && s[1] == 'I' && s[2] == 'L' && s[3] == 'E' && s[4] == '_' &&
+           s[5] == 'C' && s[6] == 'O' && s[7] == 'P' && s[8] == 'Y' && s[9] == ':';
+}
+
+int is_clip_cut(const char* s) {
+    return s[0] == 'F' && s[1] == 'I' && s[2] == 'L' && s[3] == 'E' && s[4] == '_' &&
+           s[5] == 'C' && s[6] == 'U' && s[7] == 'T' && s[8] == ':';
 }
 
 int str_eq(const char* a, const char* b) {
+    const char* ra = PTR(a);
+    const char* rb = PTR(b);
     int i = 0;
-    while (a[i] != '\0' && b[i] != '\0') {
-        if (a[i] != b[i]) return 0;
+    while (ra[i] != '\0' && rb[i] != '\0') {
+        if (ra[i] != rb[i]) return 0;
         i++;
     }
-    return a[i] == '\0' && b[i] == '\0';
+    return ra[i] == '\0' && rb[i] == '\0';
 }
 
 void int_to_str(int val, char* out) {
@@ -73,11 +76,12 @@ void build_full_path(char* out, const char* dir, const char* item) {
 }
 
 const char* extract_filename(const char* path) {
+    const char* rp = PTR(path);
     int last_slash = -1;
-    for (int i = 0; path[i] != '\0'; i++) {
-        if (path[i] == '/' || path[i] == '\\') last_slash = i;
+    for (int i = 0; rp[i] != '\0'; i++) {
+        if (rp[i] == '/' || rp[i] == '\\') last_slash = i;
     }
-    return &path[last_slash + 1];
+    return &rp[last_slash + 1];
 }
 
 void make_copy_name(char* out, const char* orig_name) {
@@ -247,42 +251,46 @@ void _start(char* args) {
                 clip_buf[0] = '\0';
                 sys_get_clipboard(clip_buf);
 
-                int is_copy = str_starts_with(clip_buf, "FILE_COPY:");
-                int is_cut  = str_starts_with(clip_buf, "FILE_CUT:");
+                int is_copy = is_clip_copy(clip_buf);
+                int is_cut  = is_clip_cut(clip_buf);
 
                 if (!is_copy && !is_cut) {
                     strcpy(status_msg, "Panoda dosya yok");
                 } else {
+                    char src_path[128];
                     const char* src_ptr = is_copy ? &clip_buf[10] : &clip_buf[9];
-                    strcpy(cut_src_path, src_ptr);
-                    const char* base_name = extract_filename(cut_src_path);
+                    strcpy(src_path, src_ptr);
+                    const char* base_name = extract_filename(src_path);
 
                     char dst_path[128];
                     build_full_path(dst_path, current_path, base_name);
 
-                    if (is_copy && str_eq(cut_src_path, dst_path)) {
+                    if (is_copy && str_eq(src_path, dst_path)) {
                         char copy_name[32];
                         make_copy_name(copy_name, base_name);
                         build_full_path(dst_path, current_path, copy_name);
                     }
 
-                    if (is_cut && str_eq(cut_src_path, dst_path)) {
+                    if (is_cut && str_eq(src_path, dst_path)) {
                         strcpy(status_msg, "Dosya zaten bu klasorde");
                         sys_set_clipboard("");
+                    } else if (is_cut) {
+                        int move_res = sys_move_file(src_path, dst_path);
+                        sys_set_clipboard("");
+                        if (move_res == 0) {
+                            strcpy(status_msg, "Tasindi: ");
+                            strcat(status_msg, extract_filename(dst_path));
+                            selected_item[0] = '\0';
+                            selected_is_dir = 0;
+                        } else if (move_res == -3) {
+                            strcpy(status_msg, "Hata: Kaynak silinemedi (-3)");
+                        } else {
+                            strcpy(status_msg, "Tasima hatasi (-2)");
+                        }
                     } else {
-                        int res = sys_copy_file(cut_src_path, dst_path);
+                        int res = sys_copy_file(src_path, dst_path);
                         if (res == 0) {
-                            if (is_cut) {
-                                int del_res = sys_delete_path(cut_src_path);
-                                sys_set_clipboard("");
-                                if (del_res == 0) {
-                                    strcpy(status_msg, "Tasindi: ");
-                                } else {
-                                    strcpy(status_msg, "Kopyalandi, kaynak silinemedi: ");
-                                }
-                            } else {
-                                strcpy(status_msg, "Yapistirildi: ");
-                            }
+                            strcpy(status_msg, "Yapistirildi: ");
                             strcat(status_msg, extract_filename(dst_path));
                             selected_item[0] = '\0';
                             selected_is_dir = 0;

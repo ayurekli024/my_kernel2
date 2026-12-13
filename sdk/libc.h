@@ -17,4 +17,5 @@ void* malloc(unsigned int size);
 void free(void* ptr);
 void get_screen_info(unsigned int** fb, int* w, int* h);
 void get_mouse_state(int* x, int* y, int* btn);
+char* PTR(const void* ptr);
 #endif

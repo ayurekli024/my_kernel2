@@ -62,6 +62,9 @@ void init_disk() {
 void ata_lba_read(unsigned int lba, unsigned char sector_count, unsigned short* target) {
     if (sector_count == 0) sector_count = 1;
 
+    unsigned int eflags;
+    __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(eflags) :: "memory");
+
     outb(0x1F6, 0xE0 | ((lba >> 24) & 0x0F));
     inb(0x1F7); inb(0x1F7); inb(0x1F7); inb(0x1F7); // 400ns sürücü seçim gecikmesi
 
@@ -77,7 +80,10 @@ void ata_lba_read(unsigned int lba, unsigned char sector_count, unsigned short* 
         inb(0x1F7); inb(0x1F7); inb(0x1F7); inb(0x1F7); // 400ns BSY oturma gecikmesi
         while (1) {
             unsigned char status = inb(0x1F7);
-            if (status & 0x01) return; // Donanım hatasında kilitlenmeyi önle
+            if (status & 0x01) {
+                __asm__ __volatile__("pushl %0; popfl" :: "r"(eflags) : "memory", "cc");
+                return;
+            }
             if ((status & 0x80) == 0 && (status & 0x08) != 0) break;
         }
         for (int i = 0; i < 256; i++) {
@@ -85,10 +91,15 @@ void ata_lba_read(unsigned int lba, unsigned char sector_count, unsigned short* 
         }
         target += 256;
     }
+
+    __asm__ __volatile__("pushl %0; popfl" :: "r"(eflags) : "memory", "cc");
 }
 
 void ata_lba_write(unsigned int lba, unsigned char sector_count, unsigned short* source) {
     if (sector_count == 0) sector_count = 1;
+
+    unsigned int eflags;
+    __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(eflags) :: "memory");
 
     outb(0x1F6, 0xE0 | ((lba >> 24) & 0x0F));
     inb(0x1F7); inb(0x1F7); inb(0x1F7); inb(0x1F7); // 400ns sürücü seçim gecikmesi
@@ -105,7 +116,10 @@ void ata_lba_write(unsigned int lba, unsigned char sector_count, unsigned short*
         inb(0x1F7); inb(0x1F7); inb(0x1F7); inb(0x1F7); // 400ns BSY oturma gecikmesi
         while (1) {
             unsigned char status = inb(0x1F7);
-            if (status & 0x01) return;
+            if (status & 0x01) {
+                __asm__ __volatile__("pushl %0; popfl" :: "r"(eflags) : "memory", "cc");
+                return;
+            }
             if ((status & 0x80) == 0 && (status & 0x08) != 0) break;
         }
         for (int i = 0; i < 256; i++) {
@@ -117,6 +131,8 @@ void ata_lba_write(unsigned int lba, unsigned char sector_count, unsigned short*
     outb(0x1F7, 0xE7); // Cache Flush
     inb(0x1F7); inb(0x1F7); inb(0x1F7); inb(0x1F7);
     while (inb(0x1F7) & 0x80) {}
+
+    __asm__ __volatile__("pushl %0; popfl" :: "r"(eflags) : "memory", "cc");
 }
 
 // Basit kernel-side debug yardimcisi: terminale yazdir
@@ -595,7 +611,15 @@ int vfs_open(const char* filename, const char* ext) {
         if (current_task->fd_table[i].is_open == 0) { free_fd = i; break; }
     }
     if (free_fd == -1) return -1;
-
+    if (current_task->app_base != 0) {
+        unsigned int base = current_task->app_base;
+        if (filename != 0 && (unsigned int)filename < 0x100000) {
+            filename = (const char*)(base + (unsigned int)filename);
+        }
+        if (ext != 0 && (unsigned int)ext < 0x100000) {
+            ext = (const char*)(base + (unsigned int)ext);
+        }
+    }
     if (strncmp(filename, "DEV", 3) == 0 && strncmp(ext, "KBD", 3) == 0) {
         current_task->fd_table[free_fd].is_open = 1; current_task->fd_table[free_fd].type = 1;
         current_task->fd_table[free_fd].size = 0xFFFFFFFF; current_task->fd_table[free_fd].offset = 0;
@@ -1080,6 +1104,18 @@ int ardaos_copy_file(const char* src_path, const char* dst_path) {
     unsigned char* dst_bytes = (unsigned char*)sec_buf;
     for (int b = 0; b < 512; b++) dst_bytes[b] = src_bytes[b];
     ata_lba_write(dst_dir_lba + target_sec, 1, sec_buf);
+
+    return 0;
+}
+int ardaos_move_file(const char* src_path, const char* dst_path) {
+    if (!src_path || !dst_path || src_path[0] == '\0' || dst_path[0] == '\0') return -1;
+    if (paths_equal(src_path, dst_path)) return 0;
+
+    int copy_res = ardaos_copy_file(src_path, dst_path);
+    if (copy_res != 0) return -2;
+
+    int del_res = ardaos_delete_path(src_path);
+    if (del_res != 0) return -3;
 
     return 0;
 }

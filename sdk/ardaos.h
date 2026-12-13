@@ -217,4 +217,9 @@ static inline int sys_delete_path(const char* path) {
     __asm__ __volatile__ ("int $0x80" : "=a"(ret) : "a"(46), "b"((unsigned int)path));
     return ret;
 }
+static inline int sys_move_file(const char* src, const char* dst) {
+    int ret;
+    __asm__ __volatile__ ("int $0x80" : "=a"(ret) : "a"(47), "b"(src), "c"(dst));
+    return ret;
+}
 #endif

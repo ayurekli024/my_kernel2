@@ -606,6 +606,14 @@ int syscall_handler_main(unsigned int sys_num, unsigned int arg1, unsigned int a
         const char* real_path = (unsigned int)arg1 < 0x100000 ? (const char*)(base + arg1) : (const char*)arg1;
         return ardaos_delete_path(real_path);
     }
+    // API No 47: Yol tabanlı dosya taşıma (sys_move_file)
+    else if (sys_num == 47) {
+        extern int ardaos_move_file(const char*, const char*);
+        unsigned int base = current_task->app_base;
+        const char* real_src = (unsigned int)arg1 < 0x100000 ? (const char*)(base + arg1) : (const char*)arg1;
+        const char* real_dst = (unsigned int)arg2 < 0x100000 ? (const char*)(base + arg2) : (const char*)arg2;
+        return ardaos_move_file(real_src, real_dst);
+    }
     // Bilinmeyen API numarası gelirse hata kodu (-1) döndür
     return -1;
 }

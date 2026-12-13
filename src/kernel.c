@@ -245,28 +245,26 @@ void background_task() { while(1) { __asm__ __volatile__("sti"); task1_counter++
 
 int api_exec_app(const char* name, const char* args) {
     extern unsigned char elf_load_buffer[];
-    
-    // EFSANE ZIRH: Artık metni kırmak veya parçalamak yok!
-    // Tam yolu (SISTEM/YILAN.ELF) doğrudan gönderiyoruz. 
-    // Eğer uzantı yoksa diye "ELF" yedek parametresini veriyoruz, gerisini disk.c'deki zeki Path Parser hallediyor!
-    int file_size = ardaos_read_file(name, "ELF", elf_load_buffer);
+    const char* real_name = name;
+    const char* real_args = args;
+
+    if (current_task != 0 && current_task->app_base != 0) {
+        unsigned int base = current_task->app_base;
+        if ((unsigned int)name < 0x100000) real_name = (const char*)(base + (unsigned int)name);
+        if (args != 0 && (unsigned int)args < 0x100000) real_args = (const char*)(base + (unsigned int)args);
+    }
+
+    int file_size = ardaos_read_file(real_name, "ELF", elf_load_buffer);
     
     if (file_size > 0) {
         extern void* malloc(unsigned int);
-        
-        // UYGULAMA İZOLASYON ZIRHI: Uygulamaları Heap'ten ayır ve hizala!
-        // 64KB uygulama için + 4KB tolerans payı alıyoruz
         unsigned char* raw_mem = (unsigned char*)malloc(65536 + 4096); 
-        
-        // Adresi zorla 4096'nın katlarına (Sayfa Hizalaması) yuvarlıyoruz
         unsigned char* app_memory = (unsigned char*)(((unsigned int)raw_mem + 4096) & 0xFFFFF000);
-        
-        // Zeki Cellat uygulamayı silebilsin diye orijinal malloc adresini bir kenara saklıyoruz
         *((unsigned int*)(app_memory - 4)) = (unsigned int)raw_mem;
 
         for (int k = 0; k < 65536; k++) app_memory[k] = 0; 
         
-        int pid = create_task((void (*)())elf_load_buffer, (unsigned int)app_memory, (char*)args);
+        int pid = create_task((void (*)())elf_load_buffer, (unsigned int)app_memory, (char*)real_args);
         return pid;
     }
     return -1;
@@ -422,16 +420,14 @@ void kernel_main(unsigned int magic, struct multiboot_info* mb_info) {
     __asm__ __volatile__ ("sti");
     extern void init_sb16(void);
     init_sb16();
-    // YENİ: SB16'yı Terminal hazır olduktan sonra başlat!
-    extern void init_sb16(void);
-    init_sb16();
     
     // Açılış sesini DMA motoruna gönder!
     extern void sb16_play_file(void);
     sb16_play_file();
-    // İşletim sistemi ayağa kalktığında ilk iş WM.ELF (Arayüz) ve SHELL.ELF (Terminal) başlar!
-    api_exec_app("wm.elf", "");
+
+    // İşletim sistemi ayağa kalktığında WM.ELF (Arayüz) ve SHELL.ELF (Terminal) başlar!
     api_exec_app("shell.elf", "");
+    api_exec_app("wm.elf", "");
 
     while(1) {
         system_ticks++;

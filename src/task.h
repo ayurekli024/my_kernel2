@@ -78,6 +78,7 @@ typedef struct task {
     file_obj_t fd_table[MAX_FD_PER_TASK];
     
     unsigned int sleep_ticks;
+    unsigned int user_stack_base;
     char name[24];               // Uygulama / görev adı
     unsigned int app_size;       // Ayrılan sabit uygulama RAM'i (65536 B)
     unsigned int elf_size;       // Diskteki gerçek ELF dosya boyutu

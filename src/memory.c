@@ -46,30 +46,35 @@ extern void enable_paging(unsigned int page_dir_address);
 void init_paging(unsigned int framebuffer_addr) {
     for (int i = 0; i < 1024; i++) page_directory[i] = 0x00000002;
     
-    // 1. Tablo (0 - 4 MB) -> Kernel, VGA ve BSS
+    // 1. Tablo (0 - 4 MB) -> Kernel, VGA ve BSS (Supervisor-only: | 3)
     for (unsigned int i = 0; i < 1024; i++) {
         first_page_table[i] = (i * 4096) | 3;
     }
     
     // PD[1] (4 - 8 MB) BİLEREK BOŞ BIRAKILDI!
-    // Burası yalnızca uygulamalara (0x400000 adresine) tahsis edilecek.
+    // Her uygulama kendi CR3 dizininde 0x400000-0x7FFFFF aralığını | 7 (User) olarak haritalar.
     
-    // 3. Tablo (8 - 12 MB) -> Kernel Heap
+    // 3. Tablo (8 - 12 MB) -> Kernel Heap (Supervisor-only: | 3 — Ring-3 erişemez!)
     for (unsigned int i = 0; i < 1024; i++) {
-        heap_page_table[i] = (0x800000 + (i * 4096)) | 7;
+        heap_page_table[i] = (0x800000 + (i * 4096)) | 3;
     }
 
-    // 4. Tablo (12 - 16 MB) -> Ağ Kartı DMA, Sayfa Tablosu Havuzu ve IPC
-    for (unsigned int i = 0; i < 1024; i++) {
+    // 4. Tablo (12 - 16 MB):
+    // - 0xC00000 - 0xDFFFFF (0..511): RTL8139 DMA ve Sayfa Tablosu Havuzu (Supervisor-only: | 3)
+    // - 0xE00000 - 0xFFFFFF (512..1023): Shared GUI / IPC Alanı (User: | 7)
+    for (unsigned int i = 0; i < 512; i++) {
+        dma_page_table[i] = (0xC00000 + (i * 4096)) | 3;
+    }
+    for (unsigned int i = 512; i < 1024; i++) {
         dma_page_table[i] = (0xC00000 + (i * 4096)) | 7;
     }
 
-    page_directory[0] = ((unsigned int)first_page_table) | 7; 
+    page_directory[0] = ((unsigned int)first_page_table) | 3; 
     // page_directory[1] BOŞ KALDI!
-    page_directory[2] = ((unsigned int)heap_page_table) | 7; 
-    page_directory[3] = ((unsigned int)dma_page_table) | 7; 
+    page_directory[2] = ((unsigned int)heap_page_table) | 3; 
+    page_directory[3] = ((unsigned int)dma_page_table) | 7;
     
-    // Grafik Kartı Belleği (Genelde 16 MB üstündedir, dinamik hesaplanır)
+    // Grafik Kartı Belleği (WM.ELF çizimi için | 7)
     if (framebuffer_addr != 0) {
         unsigned int pd_index = framebuffer_addr >> 22;
         if (pd_index > 3) { 

@@ -7,6 +7,7 @@ int next_pid = 1;
 extern void set_kernel_stack(unsigned int stack);
 // ELF motorunun varlığından derleyiciye önceden haber veriyoruz
 unsigned int load_elf_segments(unsigned char* elf_data, unsigned int* page_dir, unsigned char* phys_base);
+void map_vaddr_to_paddr(unsigned int* page_dir, unsigned int vaddr, unsigned int paddr);
 void update_tss_esp0() {
     if (current_task != 0) {
         // YENİ: Kernel Stack alanı 8KB'ın en tepesine çekildi
@@ -36,107 +37,138 @@ void init_tasking() {
     current_task->sbrk_bytes = 0;
 }
 
+#define USER_STACK_PAGES 4
+#define USER_STACK_TOP   0x00800000
+#define USER_STACK_BASE  (USER_STACK_TOP - (USER_STACK_PAGES * 4096)) // 0x007FC000
+
 int create_task(void (*func)(void), unsigned int app_base, char* args) {
     task_t* new_task = (task_t*)malloc(sizeof(task_t));
     unsigned char* p = (unsigned char*)new_task;
-    for(unsigned int i = 0; i < sizeof(task_t); i++) p[i] = 0;
+    for (unsigned int i = 0; i < sizeof(task_t); i++) p[i] = 0;
+
     new_task->id = next_pid++;
     new_task->app_base = app_base; 
     new_task->cpu_ticks = 0;
     new_task->cpu_usage = 0;
-    new_task->sleep_ticks = 0; // YENİ EKLENDİ
+    new_task->sleep_ticks = 0;
     new_task->state = 0;
-    // YENİ: Dinamik hafıza (Heap) tam 0x410000 adresinden başlayacak!
     new_task->v_heap_end = 0x410000;
+
     int is_user = (app_base != 0);
+    new_task->user_stack_base = is_user ? USER_STACK_BASE : 0;
     strcpy(new_task->name, is_user ? "APP.ELF" : "BG_TASK");
     new_task->app_size = is_user ? 65536 : 0;
     new_task->elf_size = 0;
     new_task->sbrk_bytes = 0;
-    // YENİ ZIRH: Stack boyutu 4KB'dan 8KB'a çıkarıldı! 
+
+    // Argümanı CR3 değişmeden önce güvenli bir çekirdek tamponuna al
+    char k_args[256];
+    int has_args = 0;
+    int arg_len = 0;
+    if (args != 0 && args[0] != '\0') {
+        while (args[arg_len] != '\0' && arg_len < 255) {
+            k_args[arg_len] = args[arg_len];
+            arg_len++;
+        }
+        k_args[arg_len] = '\0';
+        arg_len++; // '\0' dahil
+        has_args = 1;
+    }
+
+    // Ring-0 Çekirdek Yığını (8 KB - Supervisor-only Heap içinde)
     unsigned int* stack = (unsigned int*)malloc(8192);
     new_task->stack_base = (unsigned int)stack;
-    
-    // Stack'in en tepesi artık 8192
     unsigned int stack_top_addr = (unsigned int)stack + 8192;
-    
-    // =========================================================
-    // 1. ARGÜMANI YIĞINA (STACK) GİZLİCE KOPYALA
-    // =========================================================
-    char* target_args = 0;
-    if (args != 0 && args[0] != '\0') {
-        int arg_len = strlen(args) + 1;
-        stack_top_addr -= arg_len;
-        strcpy((char*)stack_top_addr, args); // Metni stack'in tepesine yaz
-        target_args = (char*)stack_top_addr; // Adresini kaydet
-        stack_top_addr &= ~3;                // Stack'i GCC'nin sevdiği gibi 4 bayta hizala
-    }
-    
-    // ... (stack_top_addr ayarları ve strcpy kısımları aynı kalacak) ...
-    
-    unsigned int* stack_top = (unsigned int*)stack_top_addr;
-    
-    // Hangi yetki seviyesinde olduğumuzu anla
-    // ==========================================
-    // YENİ EKLENEN KISIM: DIŞ FONKSİYON BAĞLANTILARI
-    // ==========================================
+
     extern unsigned int* create_task_page_dir(void);
     extern unsigned int page_directory[1024];
+
     if (is_user) {
         new_task->cr3 = (unsigned int)create_task_page_dir();
         unsigned int kernel_cr3;
         
         __asm__ __volatile__("cli"); 
-        __asm__ __volatile__("mov %%cr3, %0" : "=r"(kernel_cr3) : : "memory"); 
-        __asm__ __volatile__("mov %0, %%cr3" : : "r"(new_task->cr3) : "memory");
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(kernel_cr3) :: "memory"); 
+        __asm__ __volatile__("mov %0, %%cr3" :: "r"(new_task->cr3) : "memory");
 
         unsigned int actual_entry_point = (unsigned int)func;
-        
-        // YENİ: Akıllı Yükleyici Çağrısı! (Ham Veri, Uygulamanın CR3 Haritası, Fiziksel RAM)
         unsigned int elf_entry = load_elf_segments((unsigned char*)func, (unsigned int*)new_task->cr3, (unsigned char*)app_base);
         if (elf_entry != 0) {
             actual_entry_point = elf_entry; 
         }
 
-        __asm__ __volatile__("mov %0, %%cr3" : : "r"(kernel_cr3)); 
+        // İzole 16 KB Ring-3 User Stack sayfalarını (0x007FC000 - 0x00800000) haritala
+        for (unsigned int pg = 0; pg < USER_STACK_PAGES; pg++) {
+            unsigned int u_paddr = (unsigned int)alloc_user_page();
+            map_vaddr_to_paddr((unsigned int*)new_task->cr3, USER_STACK_BASE + (pg * 4096), u_paddr);
+        }
+        // Yeni haritalanan User Stack sayfaları için TLB tazele
+        __asm__ __volatile__("mov %0, %%cr3" :: "r"(new_task->cr3) : "memory");
+
+        unsigned int user_esp = USER_STACK_TOP;
+        unsigned int user_args_ptr = 0;
+
+        if (has_args) {
+            user_esp -= arg_len;
+            user_esp &= ~3;
+            char* u_dst = (char*)user_esp;
+            for (int i = 0; i < arg_len; i++) u_dst[i] = k_args[i];
+            user_args_ptr = user_esp;
+        }
+
+        // Ring-3 _start(char* args) giriş çerçevesi
+        user_esp -= 4;
+        *((unsigned int*)user_esp) = user_args_ptr;
+        user_esp -= 4;
+        *((unsigned int*)user_esp) = 0x00000000;
+
+        __asm__ __volatile__("mov %0, %%cr3" :: "r"(kernel_cr3) : "memory"); 
         __asm__ __volatile__("sti");
-        
-        unsigned int* user_stack_top = (unsigned int*)(new_task->stack_base + 4096);
-        *(--user_stack_top) = (unsigned int)target_args;
-        *(--user_stack_top) = 0x00000000;
 
-        *(--stack_top) = 0x23; 
-        *(--stack_top) = (unsigned int)user_stack_top; 
-        *(--stack_top) = 0x202; 
-        *(--stack_top) = 0x1B; 
-        *(--stack_top) = actual_entry_point; // DÜZELTME: Doğru tespit edilen EIP yazılıyor
+        unsigned int* stack_top = (unsigned int*)stack_top_addr;
+        *(--stack_top) = 0x23;               // User SS
+        *(--stack_top) = user_esp;           // User ESP (0x007FFxxx)
+        *(--stack_top) = 0x202;              // EFLAGS (IF=1)
+        *(--stack_top) = 0x1B;               // User CS
+        *(--stack_top) = actual_entry_point; // EIP
+
+        *(--stack_top) = 0; // EAX
+        *(--stack_top) = 0; // ECX
+        *(--stack_top) = 0; // EDX
+        *(--stack_top) = 0; // EBX
+        *(--stack_top) = 0; // ESP
+        *(--stack_top) = 0; // EBP
+        *(--stack_top) = 0; // ESI
+        *(--stack_top) = 0; // EDI
+        new_task->esp = (unsigned int)stack_top;
     } else {
-        // ==========================================
-        // YENİ: KERNEL GÖREVLERİ ANA HARİTAYI KULLANIR (CR3)
-        // ==========================================
         new_task->cr3 = (unsigned int)page_directory;
+        char* target_args = 0;
+        if (has_args) {
+            stack_top_addr -= arg_len;
+            stack_top_addr &= ~3;
+            strcpy((char*)stack_top_addr, k_args);
+            target_args = (char*)stack_top_addr;
+        }
 
-        // --- RING 0 (ÇEKİRDEK MODU) SAHTE IRET ÇERÇEVESİ ---
-        // Çekirdek görevleri User ESP kullanmaz, argümanları kendi yığınına ister
+        unsigned int* stack_top = (unsigned int*)stack_top_addr;
         *(--stack_top) = (unsigned int)target_args;
         *(--stack_top) = 0x00000000;
 
-        *(--stack_top) = 0x202; // EFLAGS
-        *(--stack_top) = 0x08;  // Kernel CS
-        *(--stack_top) = (unsigned int)func; // EIP
-    }
+        *(--stack_top) = 0x202;
+        *(--stack_top) = 0x08;
+        *(--stack_top) = (unsigned int)func;
 
-    // --- PUSHA FRAME (8 Yazmaç) ---
-    *(--stack_top) = 0; // EAX
-    *(--stack_top) = 0; // ECX
-    *(--stack_top) = 0; // EDX
-    *(--stack_top) = 0; // EBX
-    *(--stack_top) = 0; // ESP
-    *(--stack_top) = 0; // EBP
-    *(--stack_top) = 0; // ESI
-    *(--stack_top) = 0; // EDI
-    
-    new_task->esp = (unsigned int)stack_top;
+        *(--stack_top) = 0; // EAX
+        *(--stack_top) = 0; // ECX
+        *(--stack_top) = 0; // EDX
+        *(--stack_top) = 0; // EBX
+        *(--stack_top) = 0; // ESP
+        *(--stack_top) = 0; // EBP
+        *(--stack_top) = 0; // ESI
+        *(--stack_top) = 0; // EDI
+        new_task->esp = (unsigned int)stack_top;
+    }
     
     new_task->next = ready_queue->next;
     ready_queue->next = new_task;
@@ -292,6 +324,7 @@ unsigned int load_elf_segments(unsigned char* elf_data, unsigned int* page_dir, 
     }
     return header->e_entry; 
 }
+
 static void task_append_hex(char* dest, unsigned int val) {
     const char hex_chars[] = "0123456789ABCDEF";
     int len = strlen(dest);
@@ -418,8 +451,14 @@ void get_memory_map(char* buffer) {
                 strcat(buffer, " (64 KB)\n");
             }
 
+            if (curr->user_stack_base != 0) {
+                strcat(buffer, "  U-Stack : ");
+                task_append_hex(buffer, curr->user_stack_base);
+                strcat(buffer, " - 0x00800000 (16 KB)\n");
+            }
+
             if (curr->stack_base != 0) {
-                strcat(buffer, "  Stack   : ");
+                strcat(buffer, "  K-Stack : ");
                 task_append_hex(buffer, curr->stack_base);
                 strcat(buffer, " - ");
                 task_append_hex(buffer, curr->stack_base + 8192);
@@ -447,10 +486,12 @@ void get_memory_map(char* buffer) {
 // 3. ZIRH: DİNAMİK UYGULAMA BELLEĞİ (sbrk - User Space Heap Genişletici)
 // =========================================================================
 unsigned int sys_sbrk(int increment) {
+    
     unsigned int old_break = current_task->v_heap_end;
     if (increment == 0) return old_break;
     
     unsigned int new_break = old_break + increment;
+    if (new_break >= 0x007F0000) return old_break;
     
     // Eğer istenilen bellek mevcut sayfa sınırını aşıyorsa yeni sayfalar haritala
     unsigned int start_page = (old_break + 4095) & 0xFFFFF000;

@@ -30,6 +30,10 @@ void init_tasking() {
 
     current_task->next = current_task; 
     ready_queue = current_task;
+    strcpy(current_task->name, "KERNEL");
+    current_task->app_size = 0x400000;
+    current_task->elf_size = 0;
+    current_task->sbrk_bytes = 0;
 }
 
 int create_task(void (*func)(void), unsigned int app_base, char* args) {
@@ -44,6 +48,11 @@ int create_task(void (*func)(void), unsigned int app_base, char* args) {
     new_task->state = 0;
     // YENİ: Dinamik hafıza (Heap) tam 0x410000 adresinden başlayacak!
     new_task->v_heap_end = 0x410000;
+    int is_user = (app_base != 0);
+    strcpy(new_task->name, is_user ? "APP.ELF" : "BG_TASK");
+    new_task->app_size = is_user ? 65536 : 0;
+    new_task->elf_size = 0;
+    new_task->sbrk_bytes = 0;
     // YENİ ZIRH: Stack boyutu 4KB'dan 8KB'a çıkarıldı! 
     unsigned int* stack = (unsigned int*)malloc(8192);
     new_task->stack_base = (unsigned int)stack;
@@ -68,7 +77,6 @@ int create_task(void (*func)(void), unsigned int app_base, char* args) {
     unsigned int* stack_top = (unsigned int*)stack_top_addr;
     
     // Hangi yetki seviyesinde olduğumuzu anla
-    int is_user = (app_base != 0); // Arka plan sayacı (0) hariç herkes Ring 3'e düşecek!
     // ==========================================
     // YENİ EKLENEN KISIM: DIŞ FONKSİYON BAĞLANTILARI
     // ==========================================
@@ -285,9 +293,45 @@ unsigned int load_elf_segments(unsigned char* elf_data, unsigned int* page_dir, 
     }
     return header->e_entry; 
 }
+static void task_append_hex(char* dest, unsigned int val) {
+    const char hex_chars[] = "0123456789ABCDEF";
+    int len = strlen(dest);
+    dest[len++] = '0';
+    dest[len++] = 'x';
+    for (int i = 28; i >= 0; i -= 4) {
+        dest[len++] = hex_chars[(val >> i) & 0x0F];
+    }
+    dest[len] = '\0';
+}
+
+void set_task_name(int task_id, const char* name, unsigned int elf_size, unsigned int app_size) {
+    if (ready_queue == 0 || name == 0) return;
+    task_t* curr = ready_queue;
+    do {
+        if ((int)curr->id == task_id) {
+            int last_slash = -1;
+            for (int i = 0; name[i] != '\0'; i++) {
+                if (name[i] == '/' || name[i] == '\\') last_slash = i;
+            }
+            const char* base = &name[last_slash + 1];
+            int k = 0;
+            while (base[k] != '\0' && k < 23) {
+                char c = base[k];
+                if (c >= 'a' && c <= 'z') c -= 32;
+                curr->name[k++] = c;
+            }
+            curr->name[k] = '\0';
+            curr->elf_size = elf_size;
+            curr->app_size = app_size;
+            return;
+        }
+        curr = curr->next;
+    } while (curr != ready_queue);
+}
+
 void get_process_list(char* buffer) {
-    strcpy(buffer, "PID | DURUM  | BELLEK ADRESI\n");
-    strcat(buffer, "-----------------------------\n");
+    strcpy(buffer, "PID | GOREV        | RAM ARALIGI\n");
+    strcat(buffer, "---------------------------------------------\n");
     
     if (ready_queue == 0) {
         strcat(buffer, "Calisan gorev yok.\n");
@@ -296,35 +340,109 @@ void get_process_list(char* buffer) {
     
     task_t* curr = ready_queue;
     do {
-        char pid_str[10];
-        itoa(curr->id, pid_str);
-        
+        char num[16];
+        itoa(curr->id, num);
         strcat(buffer, " ");
-        strcat(buffer, pid_str);
+        strcat(buffer, num);
         if (curr->id < 10) strcat(buffer, "  | ");
         else strcat(buffer, " | ");
-        
-        // Çekirdek mi, sistem görevi mi yoksa harici uygulama mı?
-        if (curr->id == 0) strcat(buffer, "KERNEL | ");
-        else if (curr->id == 1) strcat(buffer, "SYSTEM | ");
-        else strcat(buffer, "APP    | ");
-        
-        // Bellek adresini profesyonelce Hex (0x...) formatında yaz
-        char hex_str[16] = "0x";
-        unsigned int addr = curr->app_base;
-        char hex_chars[] = "0123456789ABCDEF";
-        int idx = 2;
-        for (int i = 28; i >= 0; i -= 4) {
-            hex_str[idx++] = hex_chars[(addr >> i) & 0x0F];
+
+        strcat(buffer, curr->name);
+        int nlen = strlen(curr->name);
+        while (nlen < 12) { strcat(buffer, " "); nlen++; }
+        strcat(buffer, " | ");
+
+        if (curr->id == 0) {
+            strcat(buffer, "0x00000000-0x003FFFFF\n");
+        } else if (curr->app_base == 0) {
+            task_append_hex(buffer, curr->stack_base);
+            strcat(buffer, " (8KB)\n");
+        } else {
+            task_append_hex(buffer, curr->app_base);
+            strcat(buffer, "-");
+            task_append_hex(buffer, curr->app_base + curr->app_size);
+            strcat(buffer, "\n");
         }
-        hex_str[idx] = '\0';
-        
-        strcat(buffer, hex_str);
-        strcat(buffer, "\n");
-        
         curr = curr->next;
     } while (curr != ready_queue);
-} // <--- İŞTE BU PARANTEZ ÇOK ÖNEMLİ! get_process_list BURADA BİTMELİ.
+}
+
+void get_memory_map(char* buffer) {
+    char num[16];
+    strcpy(buffer, "=== ARDAOS CANLI BELLEK HARITASI ===\n");
+
+    strcat(buffer, "Kernel   : 0x00000000 - 0x003FFFFF (4096 KB)\n");
+
+    strcat(buffer, "K-Heap   : 0x00800000 - 0x00BFFFFF (");
+    itoa(total_used_memory / 1024, num);
+    strcat(buffer, num);
+    strcat(buffer, "/4096 KB)\n");
+
+    strcat(buffer, "DMA/MMU  : 0x00C00000 - ");
+    task_append_hex(buffer, dma_memory_pointer);
+    strcat(buffer, " (");
+    itoa((dma_memory_pointer - 0xC00000) / 1024, num);
+    strcat(buffer, num);
+    strcat(buffer, " KB)\n");
+
+    strcat(buffer, "UserPool : 0x01000000 - ");
+    task_append_hex(buffer, user_phys_memory);
+    strcat(buffer, " (");
+    itoa((user_phys_memory - 0x1000000) / 1024, num);
+    strcat(buffer, num);
+    strcat(buffer, " KB)\n");
+
+    strcat(buffer, "--- GOREVLER ---\n");
+    if (ready_queue != 0) {
+        task_t* curr = ready_queue;
+        do {
+            strcat(buffer, "PID ");
+            itoa(curr->id, num);
+            strcat(buffer, num);
+            strcat(buffer, " | ");
+            strcat(buffer, curr->name);
+            if (curr->elf_size > 0) {
+                strcat(buffer, " (ELF: ");
+                itoa(curr->elf_size, num);
+                strcat(buffer, num);
+                strcat(buffer, " B)");
+            }
+            strcat(buffer, "\n");
+
+            if (curr->id == 0) {
+                strcat(buffer, "  Kod/Veri: 0x00000000 - 0x003FFFFF (4096 KB)\n");
+            } else if (curr->app_base != 0) {
+                strcat(buffer, "  Kod/Veri: ");
+                task_append_hex(buffer, curr->app_base);
+                strcat(buffer, " - ");
+                task_append_hex(buffer, curr->app_base + curr->app_size);
+                strcat(buffer, " (64 KB)\n");
+            }
+
+            if (curr->stack_base != 0) {
+                strcat(buffer, "  Stack   : ");
+                task_append_hex(buffer, curr->stack_base);
+                strcat(buffer, " - ");
+                task_append_hex(buffer, curr->stack_base + 8192);
+                strcat(buffer, " (8 KB)\n");
+            }
+
+            if (curr->sbrk_bytes > 0) {
+                strcat(buffer, "  Dinamik : +");
+                itoa(curr->sbrk_bytes / 1024, num);
+                strcat(buffer, num);
+                strcat(buffer, " KB (Sanal: 0x00410000-");
+                task_append_hex(buffer, curr->v_heap_end);
+                strcat(buffer, ")\n");
+            }
+
+            curr = curr->next;
+        } while (curr != ready_queue);
+    }
+
+    strcat(buffer, "--- KERNEL HEAP BLOKLARI ---\n");
+    get_heap_map(buffer);
+}
 
 // =========================================================================
 // 3. ZIRH: DİNAMİK UYGULAMA BELLEĞİ (sbrk - User Space Heap Genişletici)
@@ -340,18 +458,14 @@ unsigned int sys_sbrk(int increment) {
     unsigned int end_page = (new_break + 4095) & 0xFFFFF000;
     
     if (new_break > old_break) { 
-        for (unsigned int vaddr = start_page; vaddr < end_page; vaddr += 4096) {
-            
-            // KUSURSUZ ZIRH: Artık DMA belleğini değil, 16. MB'daki sınır ötesi güvenli alanı kullanıyoruz!
-            extern void* alloc_user_page(void);
-            unsigned int paddr = (unsigned int)alloc_user_page();
-            
-            // MMU İLLÜZYONU: Yeni fiziksel belleği uygulamanın özel Sanal Haritasına ekle
-            map_vaddr_to_paddr((unsigned int*)current_task->cr3, vaddr, paddr);
-        }
-        // İşlemcinin yeni sayfaları görmesi için TLB Flush (CR3 Yenileme)
-        __asm__ __volatile__("mov %0, %%cr3" : : "r"(current_task->cr3));
+    for (unsigned int vaddr = start_page; vaddr < end_page; vaddr += 4096) {
+        extern void* alloc_user_page(void);
+        unsigned int paddr = (unsigned int)alloc_user_page();
+        map_vaddr_to_paddr((unsigned int*)current_task->cr3, vaddr, paddr);
+        current_task->sbrk_bytes += 4096;
     }
+    __asm__ __volatile__("mov %0, %%cr3" : : "r"(current_task->cr3));
+}
     
     current_task->v_heap_end = new_break;
     return old_break; // Uygulamaya kullanabileceği güvenli başlangıç adresini döndür

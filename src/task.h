@@ -63,7 +63,7 @@ typedef struct {
     unsigned short local_port;
 } file_obj_t;
 
-#define MAX_FD_PER_TASK 16 // Bir uygulama aynı anda en fazla 8 dosya açabilir
+#define MAX_FD_PER_TASK 16 // Bir uygulama aynı anda en fazla 16 dosya açabilir
 typedef struct task {
     unsigned int esp;
     unsigned int cr3;    
@@ -77,14 +77,21 @@ typedef struct task {
     unsigned int v_heap_end; 
     file_obj_t fd_table[MAX_FD_PER_TASK];
     
-    unsigned int sleep_ticks; // YENİ: Görevin uykuda kalacağı tick süresi
+    unsigned int sleep_ticks;
+    char name[24];               // Uygulama / görev adı
+    unsigned int app_size;       // Ayrılan sabit uygulama RAM'i (65536 B)
+    unsigned int elf_size;       // Diskteki gerçek ELF dosya boyutu
+    unsigned int sbrk_bytes;     // sys_sbrk ile dinamik alınan ek fiziksel RAM
 } task_t;
 
 extern task_t* current_task;
 void init_tasking(void);
-int create_task(void (*func)(void), unsigned int app_base, char* args);void yield(void);
+int create_task(void (*func)(void), unsigned int app_base, char* args);
+void yield(void);
 void kill_task_by_id(int task_id);
-void get_process_list(char* buffer); // YENI EKLENDI
-void wake_task_by_id(int task_id); // YENİ EKLENDİ
-extern task_t* ready_queue; // YENİ: Sistem monitörünün görevleri okuyabilmesi için
+void get_process_list(char* buffer);
+void wake_task_by_id(int task_id);
+void set_task_name(int task_id, const char* name, unsigned int elf_size, unsigned int app_size);
+void get_memory_map(char* buffer);
+extern task_t* ready_queue;
 #endif

@@ -26,7 +26,7 @@ void _start() {
     sys_print("===================================\n");
 
     char cmd[256];
-    char response[1024];
+    char response[2048];
 
     while(1) {
         if (sys_get_cmd(cmd)) {
@@ -74,6 +74,10 @@ void _start() {
                 sys_system_action(7, response); sys_print(response); sys_print("\n");
                 sys_system_action(8, response); sys_print(response); sys_print("\n");
                 sys_get_process_list(response);
+                sys_print(response);
+            }
+            else if (strcmp(cmd, "memmap") == 0) {
+                sys_system_action(9, response);
                 sys_print(response);
             }
             else if (strcmp(cmd, "pano") == 0) {

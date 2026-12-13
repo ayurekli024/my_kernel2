@@ -163,6 +163,7 @@ void* malloc(unsigned int size) {
 void free(void* ptr) {
     if (ptr == 0) return;
     struct block_header* block = (struct block_header*)((unsigned int)ptr - sizeof(struct block_header));
+    if (block->is_free) return;
     block->is_free = 1; 
     total_used_memory -= block->size;
 
@@ -241,5 +242,58 @@ void map_shared_library(unsigned int* page_dir, unsigned int vaddr, unsigned int
         // İlgili fiziksel sayfayı, uygulamanın (CR3) özel haritasına ekle
         map_vaddr_to_paddr(page_dir, cur_v, current_paddr);
         current_paddr += 4096;
+    }
+}
+static void heap_append_hex(char* dest, unsigned int val) {
+    const char hex_chars[] = "0123456789ABCDEF";
+    int len = 0;
+    while (dest[len] != '\0') len++;
+    dest[len++] = '0';
+    dest[len++] = 'x';
+    for (int i = 28; i >= 0; i -= 4) {
+        dest[len++] = hex_chars[(val >> i) & 0x0F];
+    }
+    dest[len] = '\0';
+}
+
+static void heap_append_uint(char* dest, unsigned int val) {
+    char tmp[16];
+    int i = 0;
+    if (val == 0) tmp[i++] = '0';
+    while (val > 0) {
+        tmp[i++] = '0' + (val % 10);
+        val /= 10;
+    }
+    int len = 0;
+    while (dest[len] != '\0') len++;
+    while (i > 0) dest[len++] = tmp[--i];
+    dest[len] = '\0';
+}
+
+static void heap_append_str(char* dest, const char* src) {
+    int len = 0;
+    while (dest[len] != '\0') len++;
+    int j = 0;
+    while (src[j] != '\0') dest[len++] = src[j++];
+    dest[len] = '\0';
+}
+
+void get_heap_map(char* buffer) {
+    struct block_header* curr = heap_head;
+    int idx = 0;
+    while (curr != 0 && idx < 24) {
+        unsigned int data_start = (unsigned int)curr + sizeof(struct block_header);
+        unsigned int data_end = data_start + curr->size;
+
+        heap_append_str(buffer, "[");
+        heap_append_hex(buffer, data_start);
+        heap_append_str(buffer, "-");
+        heap_append_hex(buffer, data_end);
+        heap_append_str(buffer, "] ");
+        heap_append_uint(buffer, curr->size);
+        heap_append_str(buffer, curr->is_free ? "B BOS\n" : "B DOLU\n");
+
+        curr = curr->next;
+        idx++;
     }
 }

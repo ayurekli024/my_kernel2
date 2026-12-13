@@ -243,6 +243,17 @@ void api_exit_app() {
 extern void kill_task_by_id(int task_id);
 void background_task() { while(1) { __asm__ __volatile__("sti"); task1_counter++; yield(); } }
 
+static void append_hex32(char* dest, unsigned int val) {
+    const char hex_chars[] = "0123456789ABCDEF";
+    int len = strlen(dest);
+    dest[len++] = '0';
+    dest[len++] = 'x';
+    for (int i = 28; i >= 0; i -= 4) {
+        dest[len++] = hex_chars[(val >> i) & 0x0F];
+    }
+    dest[len] = '\0';
+}
+
 int api_exec_app(const char* name, const char* args) {
     extern unsigned char elf_load_buffer[];
     const char* real_name = name;
@@ -259,12 +270,51 @@ int api_exec_app(const char* name, const char* args) {
     if (file_size > 0) {
         extern void* malloc(unsigned int);
         unsigned char* raw_mem = (unsigned char*)malloc(65536 + 4096); 
+        if (!raw_mem) return -1;
+
         unsigned char* app_memory = (unsigned char*)(((unsigned int)raw_mem + 4096) & 0xFFFFF000);
         *((unsigned int*)(app_memory - 4)) = (unsigned int)raw_mem;
 
         for (int k = 0; k < 65536; k++) app_memory[k] = 0; 
         
         int pid = create_task((void (*)())elf_load_buffer, (unsigned int)app_memory, (char*)real_args);
+        if (pid > 0) {
+            set_task_name(pid, real_name, (unsigned int)file_size, 65536);
+
+            extern void itoa(int, char*);
+            char num[16];
+            char log1[64], log2[64];
+
+            strcpy(log1, "[ BELLEK ] PID ");
+            itoa(pid, num);
+            strcat(log1, num);
+            strcat(log1, " -> ");
+            strcat(log1, real_name);
+            strcat(log1, " (");
+            itoa(file_size, num);
+            strcat(log1, num);
+            strcat(log1, " B)");
+
+            unsigned int start_addr = (unsigned int)app_memory;
+            unsigned int end_addr = start_addr + 65536;
+            const char hex_chars[] = "0123456789ABCDEF";
+            char s_hex[12] = "0x", e_hex[12] = "0x";
+            for (int i = 28, idx = 2; i >= 0; i -= 4, idx++) {
+                s_hex[idx] = hex_chars[(start_addr >> i) & 0x0F];
+                e_hex[idx] = hex_chars[(end_addr >> i) & 0x0F];
+            }
+            s_hex[10] = '\0';
+            e_hex[10] = '\0';
+
+            strcpy(log2, "  Aralik: ");
+            strcat(log2, s_hex);
+            strcat(log2, " - ");
+            strcat(log2, e_hex);
+            strcat(log2, " (64 KB)");
+
+            terminal_print(log1);
+            terminal_print(log2);
+        }
         return pid;
     }
     return -1;

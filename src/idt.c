@@ -405,6 +405,10 @@ int syscall_handler_main(unsigned int sys_num, unsigned int arg1, unsigned int a
             char mem_str[16]; itoa(total_used_memory, mem_str);
             strcpy(real_buf, "Kullanilan RAM: "); strcat(real_buf, mem_str); strcat(real_buf, " / 4194304 Bayt (4 MB)");
         }
+        else if (arg1 == 9) { // BELLEK HARİTASI (MEMMAP)
+            extern void get_memory_map(char*);
+            get_memory_map(real_buf);
+        }
         return 1;
     }
     // API No 30: sys_set_window_text (Pencere İçi Metin Güncelleme)

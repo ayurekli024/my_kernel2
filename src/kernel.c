@@ -235,7 +235,8 @@ void api_print(const char* text) {
 }
 
 void api_exit_app() {
-    task_to_kill = current_task->id; 
+    task_to_kill = current_task->id;
+    current_task->state = 1;
     extern void yield(void);
     yield(); 
 }

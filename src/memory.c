@@ -33,7 +33,7 @@ void pmm_free_block(void* physical_address) {
 }
 
 // ============================================================================
-// SAYFALAMA (PAGING) TABLOLARI VE YENİ İZOLASYON MİMARİSİ
+// SAYFALAMA (PAGING) TABLOLARI VE İZOLASYON MİMARİSİ
 // ============================================================================
 unsigned int page_directory[1024] __attribute__((aligned(4096)));
 unsigned int first_page_table[1024] __attribute__((aligned(4096))); // 0 - 4 MB
@@ -44,39 +44,38 @@ unsigned int vbe_page_tables[4][1024] __attribute__((aligned(4096)));
 extern void enable_paging(unsigned int page_dir_address);
 
 void init_paging(unsigned int framebuffer_addr) {
-    for(int i = 0; i < 1024; i++) page_directory[i] = 0x00000002;
+    for (int i = 0; i < 1024; i++) page_directory[i] = 0x00000002;
     
     // 1. Tablo (0 - 4 MB) -> Kernel, VGA ve BSS
-    for(unsigned int i = 0; i < 1024; i++) {
+    for (unsigned int i = 0; i < 1024; i++) {
         first_page_table[i] = (i * 4096) | 3;
     }
     
-    // PD[1] (4 - 8 MB) BİLEREK BOŞ BIRAKILDI! 
-    // Burası sadece uygulamalara (0x400000 adresine) tahsis edilecek.
+    // PD[1] (4 - 8 MB) BİLEREK BOŞ BIRAKILDI!
+    // Burası yalnızca uygulamalara (0x400000 adresine) tahsis edilecek.
     
-    // 3. Tablo (8 - 12 MB) -> Kernel Heap (Dinamik Bellek buraya taşındı)
-    for(unsigned int i = 0; i < 1024; i++) {
+    // 3. Tablo (8 - 12 MB) -> Kernel Heap
+    for (unsigned int i = 0; i < 1024; i++) {
         heap_page_table[i] = (0x800000 + (i * 4096)) | 7;
     }
 
-    // 4. Tablo (12 - 16 MB) -> Ağ Kartı DMA & IPC Toplantı Odası
-    for(unsigned int i = 0; i < 1024; i++) {
+    // 4. Tablo (12 - 16 MB) -> Ağ Kartı DMA, Sayfa Tablosu Havuzu ve IPC
+    for (unsigned int i = 0; i < 1024; i++) {
         dma_page_table[i] = (0xC00000 + (i * 4096)) | 7;
     }
 
-    // Dizinleri (Directory) yerleştir
     page_directory[0] = ((unsigned int)first_page_table) | 7; 
     // page_directory[1] BOŞ KALDI!
     page_directory[2] = ((unsigned int)heap_page_table) | 7; 
     page_directory[3] = ((unsigned int)dma_page_table) | 7; 
     
-    // Grafik Kartı Belleği (Genelde 16MB üstündedir, dinamik hesaplanır)
+    // Grafik Kartı Belleği (Genelde 16 MB üstündedir, dinamik hesaplanır)
     if (framebuffer_addr != 0) {
         unsigned int pd_index = framebuffer_addr >> 22;
         if (pd_index > 3) { 
             for (int t = 0; t < 4; t++) { 
                 unsigned int block_start = (pd_index + t) << 22; 
-                for(int i = 0; i < 1024; i++) vbe_page_tables[t][i] = (block_start + (i * 4096)) | 7; 
+                for (int i = 0; i < 1024; i++) vbe_page_tables[t][i] = (block_start + (i * 4096)) | 7; 
                 page_directory[pd_index + t] = ((unsigned int)vbe_page_tables[t]) | 7;
             }
         }
@@ -86,15 +85,19 @@ void init_paging(unsigned int framebuffer_addr) {
 
 // IPC Toplantı Odasının Adresi
 void* api_get_shared_memory(void) {
-    return (void*)0xE00000; // 14. MB'a güvenli bölgeye taşındı
+    return (void*)0xE00000; // 14. MB
 }
 
 // ============================================================================
-// DMA (DOĞRUDAN BELLEK ERİŞİMİ) YÖNETİCİSİ - AĞ KARTI İÇİN
+// DMA (DOĞRUDAN BELLEK ERİŞİMİ) YÖNETİCİSİ - AĞ KARTI İÇİN (0xC00000 - 0xC7FFFF)
 // ============================================================================
-unsigned int dma_memory_pointer = 0xC00000; // 12. MB'a taşındı
+unsigned int dma_memory_pointer = 0xC00000;
 
 void* dma_alloc(unsigned int size) {
+    if (dma_memory_pointer + size >= 0x00C80000) {
+        print_string("HATA: DMA bellek siniri asildi!\n");
+        return 0;
+    }
     void* ptr = (void*)dma_memory_pointer;
     dma_memory_pointer += size;
     if (dma_memory_pointer % 4 != 0) {
@@ -106,8 +109,8 @@ void* dma_alloc(unsigned int size) {
 // ============================================================================
 // DİNAMİK BELLEK YÖNETİCİSİ (HEAP / MALLOC / FREE)
 // ============================================================================
-#define HEAP_START 0x800000 // BÜYÜK GÖÇ: Heap başlangıcı 8. MB'a alındı!
-#define HEAP_SIZE  4194304  // Tam 4 MB'lık devasa alan
+#define HEAP_START 0x800000 // 8. MB
+#define HEAP_SIZE  4194304  // 4 MB
 
 struct block_header* heap_head;
 struct block_header* next_fit_ptr;
@@ -179,71 +182,167 @@ void free(void* ptr) {
     next_fit_ptr = heap_head;
 }
 
-// ==========================================
-// UYGULAMALAR İÇİN İZOLE FİZİKSEL BELLEK (PER-PROCESS PAGING)
-// ==========================================
+// ============================================================================
+// SAYFA TABLOSU HAVUZU (0x00C80000 - 0x00DFFFFF : 384 Tablo = 1.5 MB)
+// ============================================================================
+#define PT_POOL_START   0x00C80000
+#define PT_POOL_COUNT   384
+#define PT_BITMAP_WORDS (PT_POOL_COUNT / 32)
+
+unsigned int pt_pool_bitmap[PT_BITMAP_WORDS] = {0};
+unsigned int allocated_page_tables = 0;
+
+void* alloc_page_table(void) {
+    for (unsigned int w = 0; w < PT_BITMAP_WORDS; w++) {
+        if (pt_pool_bitmap[w] != 0xFFFFFFFF) {
+            for (unsigned int bit = 0; bit < 32; bit++) {
+                if (!(pt_pool_bitmap[w] & (1U << bit))) {
+                    pt_pool_bitmap[w] |= (1U << bit);
+                    allocated_page_tables++;
+                    unsigned int idx = (w * 32) + bit;
+                    unsigned int* pt = (unsigned int*)(PT_POOL_START + (idx * 4096));
+                    for (int i = 0; i < 1024; i++) pt[i] = 0;
+                    return (void*)pt;
+                }
+            }
+        }
+    }
+    print_string("HATA: Sayfa tablosu havuzu doldu!\n");
+    return 0;
+}
+
+void free_page_table(void* pt) {
+    unsigned int addr = (unsigned int)pt;
+    unsigned int pool_end = PT_POOL_START + (PT_POOL_COUNT * 4096);
+    if (addr < PT_POOL_START || addr >= pool_end || (addr & 0xFFF) != 0) return;
+
+    unsigned int idx = (addr - PT_POOL_START) / 4096;
+    unsigned int w = idx / 32;
+    unsigned int bit = idx % 32;
+    if (pt_pool_bitmap[w] & (1U << bit)) {
+        pt_pool_bitmap[w] &= ~(1U << bit);
+        if (allocated_page_tables > 0) allocated_page_tables--;
+    }
+}
+
+void* alloc_page_aligned(void) {
+    return alloc_page_table();
+}
+
+// ============================================================================
+// KULLANICI FİZİKSEL SAYFA HAVUZU (16 MB - 128 MB : 28.672 Sayfa = 112 MB)
+// ============================================================================
+#define USER_POOL_START   0x01000000
+#define USER_PAGE_COUNT   28672
+#define USER_BITMAP_WORDS (USER_PAGE_COUNT / 32)
+
+unsigned int user_page_bitmap[USER_BITMAP_WORDS] = {0};
+unsigned int allocated_user_pages = 0;
+unsigned int user_phys_memory = USER_POOL_START;
+
+void* alloc_user_page(void) {
+    for (unsigned int w = 0; w < USER_BITMAP_WORDS; w++) {
+        if (user_page_bitmap[w] != 0xFFFFFFFF) {
+            for (unsigned int bit = 0; bit < 32; bit++) {
+                if (!(user_page_bitmap[w] & (1U << bit))) {
+                    user_page_bitmap[w] |= (1U << bit);
+                    allocated_user_pages++;
+                    unsigned int idx = (w * 32) + bit;
+                    unsigned int addr = USER_POOL_START + (idx * 4096);
+                    if (addr + 4096 > user_phys_memory) {
+                        user_phys_memory = addr + 4096;
+                    }
+                    return (void*)addr;
+                }
+            }
+        }
+    }
+    print_string("HATA: Kullanici fiziksel bellek havuzu (16-128 MB) doldu!\n");
+    return 0;
+}
+
+void free_user_page(void* paddr) {
+    unsigned int addr = (unsigned int)paddr;
+    unsigned int pool_end = USER_POOL_START + (USER_PAGE_COUNT * 4096);
+    if (addr < USER_POOL_START || addr >= pool_end || (addr & 0xFFF) != 0) return;
+
+    unsigned int idx = (addr - USER_POOL_START) / 4096;
+    unsigned int w = idx / 32;
+    unsigned int bit = idx % 32;
+    if (user_page_bitmap[w] & (1U << bit)) {
+        user_page_bitmap[w] &= ~(1U << bit);
+        if (allocated_user_pages > 0) allocated_user_pages--;
+    }
+}
+
+// ============================================================================
+// GÖREV SAYFA DİZİNLERİ (32 YUVA - YENİDEN KULLANILABİLİR)
+// ============================================================================
+#define MAX_USER_PDIRS 32
 extern unsigned int page_directory[1024];
 
-// YENİ ZIRH: MMU (Sayfa Tabloları) için kusursuz 4096 bayt hizalı bellek ayırıcı
-void* alloc_page_aligned() {
-    extern unsigned int dma_memory_pointer;
-    // Eğer adres 4096'nın tam katı değilse, onu zorla bir sonraki 4096'ya yuvarla!
-    if (dma_memory_pointer % 4096 != 0) {
-        dma_memory_pointer += (4096 - (dma_memory_pointer % 4096));
+unsigned int task_page_dirs[MAX_USER_PDIRS][1024] __attribute__((aligned(4096)));
+unsigned char task_pd_used[MAX_USER_PDIRS] = {0};
+
+unsigned int* create_task_page_dir(void) {
+    for (int slot = 0; slot < MAX_USER_PDIRS; slot++) {
+        if (!task_pd_used[slot]) {
+            task_pd_used[slot] = 1;
+            unsigned int* pd = task_page_dirs[slot];
+            for (int i = 0; i < 1024; i++) {
+                pd[i] = page_directory[i];
+            }
+            return pd;
+        }
     }
-    void* ptr = (void*)dma_memory_pointer;
-    dma_memory_pointer += 4096; // 1 Tablo = 4 KB
-    return ptr;
+    print_string("UYARI: Tum sayfa dizini yuvalari (32/32) dolu!\n");
+    return (unsigned int*)page_directory;
 }
 
-// ---------------------------------------------------------
-unsigned int task_page_dirs[8][1024] __attribute__((aligned(4096)));
-int next_task_id = 0;
+void destroy_task_page_dir(unsigned int* pd) {
+    if (pd == 0 || pd == page_directory) return;
 
-unsigned int* create_task_page_dir() {
-    if (next_task_id >= 8) return (unsigned int*)page_directory; 
-    
-    unsigned int* pd = task_page_dirs[next_task_id];
-    
-    // Sadece Çekirdek haritasını (Kernel, Heap, DMA) klonla.
-    // Uygulamanın sayfalarını Akıllı Yükleyici (map_vaddr_to_paddr) kendisi hatasız ekleyecek!
-    for(int i = 0; i < 1024; i++) {
-        pd[i] = page_directory[i];
+    for (int pdindex = 0; pdindex < 1024; pdindex++) {
+        if ((pd[pdindex] & 1) && (pd[pdindex] != page_directory[pdindex])) {
+            unsigned int* pt = (unsigned int*)(pd[pdindex] & 0xFFFFF000);
+            for (int ptindex = 0; ptindex < 1024; ptindex++) {
+                if (pt[ptindex] & 1) {
+                    unsigned int paddr = pt[ptindex] & 0xFFFFF000;
+                    free_user_page((void*)paddr);
+                }
+            }
+            free_page_table(pt);
+        }
+        pd[pdindex] = 0;
     }
-    
-    next_task_id++;
-    return pd;
-}
-// ============================================================================
-// YENİ: UYGULAMALAR İÇİN SINIRSIZ FİZİKSEL HAFIZA HAVUZU (16. MB'DAN BAŞLAR)
-// ============================================================================
-// 16 MB (0x1000000) sınırı: Kernel, DMA ve Ortak Hafıza'nın (GUI) tamamen bittiği yer!
-unsigned int user_phys_memory = 0x1000000; 
 
-void* alloc_user_page() {
-    void* ptr = (void*)user_phys_memory;
-    user_phys_memory += 4096; // Her istekte 4KB (1 Sayfa) ver
-    return ptr;
+    for (int slot = 0; slot < MAX_USER_PDIRS; slot++) {
+        if (task_page_dirs[slot] == pd) {
+            task_pd_used[slot] = 0;
+            break;
+        }
+    }
 }
+
 // ============================================================================
-// YENİ: PAYLAŞILAN KÜTÜPHANE (SHARED OBJECT) HARİTALAMA MOTORU
+// PAYLAŞILAN KÜTÜPHANE (SHARED OBJECT) HARİTALAMA MOTORU
 // ============================================================================
-// task.c içindeki sayfa haritalama motorunu (MMU) bu dosyaya tanıtıyoruz:
 extern void map_vaddr_to_paddr(unsigned int* page_dir, unsigned int vaddr, unsigned int paddr);
 
-// Fiziksel RAM'de sadece 1 kez bulunan bir kütüphaneyi (.SO),
-// Sınırsız sayıda uygulamanın sanal belleğine bağlar (MMU İllüzyonu).
 void map_shared_library(unsigned int* page_dir, unsigned int vaddr, unsigned int paddr, unsigned int size) {
     unsigned int start_page = vaddr & 0xFFFFF000;
     unsigned int end_page = (vaddr + size + 4095) & 0xFFFFF000;
     unsigned int current_paddr = paddr & 0xFFFFF000;
     
     for (unsigned int cur_v = start_page; cur_v < end_page; cur_v += 4096) {
-        // İlgili fiziksel sayfayı, uygulamanın (CR3) özel haritasına ekle
         map_vaddr_to_paddr(page_dir, cur_v, current_paddr);
         current_paddr += 4096;
     }
 }
+
+// ============================================================================
+// KERNEL HEAP BLOK HARİTASI DENETÇİSİ (MEMMAP İÇİN)
+// ============================================================================
 static void heap_append_hex(char* dest, unsigned int val) {
     const char hex_chars[] = "0123456789ABCDEF";
     int len = 0;

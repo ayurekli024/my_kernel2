@@ -161,32 +161,31 @@ void yield() {
     __asm__ __volatile__ ("int $129"); // Saati bozmayan yeni görev değiştiricimiz!
 }
 
-// KUSURSUZ CELLAT: Statik hafızayı silmesini engelleyen zırh!
 void kill_task_by_id(int task_id) {
     task_t* curr = ready_queue;
     if (curr == 0) return;
     do {
-        if (curr->next->id == task_id) { 
+        if ((int)curr->next->id == task_id) { 
             task_t* target = curr->next;
             
             if (ready_queue == target) {
                 ready_queue = target->next;
             }
             curr->next = target->next; 
+
+            if (target->cr3 != 0) {
+                destroy_task_page_dir((unsigned int*)target->cr3);
+            }
             
             if (target->stack_base != 0) {
-                extern void free(void*);
                 free((void*)target->stack_base);
             }
             
             if (target->id >= 2 && target->app_base != 0) {
-                extern void free(void*);
-                // KUSURSUZ CELLAT: Hizalanmış bellekten 4 bayt geriye bakarak orijinal adresi bul ve onu sil!
                 unsigned int original_ptr = *((unsigned int*)(target->app_base - 4));
                 free((void*)original_ptr);
             }
             
-            extern void free(void*);
             free(target);
             return; 
         }
@@ -458,14 +457,13 @@ unsigned int sys_sbrk(int increment) {
     unsigned int end_page = (new_break + 4095) & 0xFFFFF000;
     
     if (new_break > old_break) { 
-    for (unsigned int vaddr = start_page; vaddr < end_page; vaddr += 4096) {
-        extern void* alloc_user_page(void);
-        unsigned int paddr = (unsigned int)alloc_user_page();
-        map_vaddr_to_paddr((unsigned int*)current_task->cr3, vaddr, paddr);
-        current_task->sbrk_bytes += 4096;
+        for (unsigned int vaddr = start_page; vaddr < end_page; vaddr += 4096) {
+            unsigned int paddr = (unsigned int)alloc_user_page();
+            if (paddr == 0) return old_break;
+            map_vaddr_to_paddr((unsigned int*)current_task->cr3, vaddr, paddr);
+        }
+        __asm__ __volatile__("mov %0, %%cr3" : : "r"(current_task->cr3));
     }
-    __asm__ __volatile__("mov %0, %%cr3" : : "r"(current_task->cr3));
-}
     
     current_task->v_heap_end = new_break;
     return old_break; // Uygulamaya kullanabileceği güvenli başlangıç adresini döndür

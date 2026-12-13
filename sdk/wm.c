@@ -643,7 +643,7 @@ void render_gui() {
 void _start(char* args) {
     gui = (gui_state_t*)sys_shm_get(); 
     sys_get_screen(&framebuffer, &screen_width, &screen_height); 
-    back_buffer = (unsigned int*)sys_malloc(screen_width * screen_height * 4); 
+    back_buffer = (unsigned int*)malloc(screen_width * screen_height * 4);
     
     load_wallpaper();
     
